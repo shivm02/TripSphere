@@ -1,4 +1,4 @@
-name: TripSphere CD & Release
+﻿name: TripSphere CD & Release
 
 on:
   push:
@@ -25,6 +25,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Normalize lowercase image repository
+        run: |
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          echo "REPO_LOWER=$REPO_LOWER" >> "$GITHUB_ENV"
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
@@ -32,17 +36,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build API image
-        run: docker build -t ghcr.io/${{ github.repository }}/api:${{ github.ref_name }} ./apps/api
+        run: docker build -t ghcr.io/${{ env.REPO_LOWER }}/api:${{ github.ref_name }} ./apps/api
       - name: Build Web image
-        run: docker build --build-arg NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL || 'https://api.tripsphere.example.com/api/v1' }} -t ghcr.io/${{ github.repository }}/web:${{ github.ref_name }} ./apps/web
+        run: docker build --build-arg NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL || 'https://api.tripsphere.example.com/api/v1' }} -t ghcr.io/${{ env.REPO_LOWER }}/web:${{ github.ref_name }} ./apps/web
       - name: Build Pricing-Search image
-        run: docker build -t ghcr.io/${{ github.repository }}/pricing-search:${{ github.ref_name }} ./services/pricing-search
+        run: docker build -t ghcr.io/${{ env.REPO_LOWER }}/pricing-search:${{ github.ref_name }} ./services/pricing-search
       - name: Push images on release tag
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          docker push ghcr.io/${{ github.repository }}/api:${{ github.ref_name }}
-          docker push ghcr.io/${{ github.repository }}/web:${{ github.ref_name }}
-          docker push ghcr.io/${{ github.repository }}/pricing-search:${{ github.ref_name }}
+          docker push ghcr.io/${{ env.REPO_LOWER }}/api:${{ github.ref_name }}
+          docker push ghcr.io/${{ env.REPO_LOWER }}/web:${{ github.ref_name }}
+          docker push ghcr.io/${{ env.REPO_LOWER }}/pricing-search:${{ github.ref_name }}
 
   deploy-staging:
     name: Deploy to Staging
