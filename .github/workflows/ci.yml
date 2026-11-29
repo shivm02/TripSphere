@@ -1,4 +1,4 @@
-name: TripSphere CI
+﻿name: TripSphere CI
 
 on:
   push:
@@ -135,14 +135,21 @@ jobs:
         run: cp .env.example .env
       - name: Build and boot stack
         run: docker compose up -d --build
-      - name: Wait for API readiness
+      - name: Wait for API and Web readiness
         run: |
-          for i in $(seq 1 30); do
-            if curl -fsS http://localhost:4000/health/ready; then break; fi
+          for i in $(seq 1 40); do
+            if curl -fsS http://localhost:4000/health/ready && curl -fsS http://localhost:3000/ >/dev/null; then
+              echo "API and Web are ready"
+              exit 0
+            fi
             sleep 3
           done
+          docker compose ps
+          docker compose logs --tail=50 api web
+          exit 1
       - name: Run stack smoke test
         run: bash infra/scripts/smoke-test.sh
       - name: Tear down stack
         if: always()
         run: docker compose down -v
+
