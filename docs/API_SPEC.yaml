@@ -1,0 +1,282 @@
+openapi: 3.1.0
+info:
+  title: TripSphere Travel Search, Inventory & Reservation API
+  version: 1.0.0
+  description: |
+    Modular REST API for destination search, live date-based room availability, expiring inventory holds,
+    transactional booking confirmation, sandbox payment reconciliation, cancellations, refunds, and hotelier inventory management.
+servers:
+  - url: http://localhost:4000
+    description: Local Docker Compose Stack
+  - url: https://api.tripsphere.example.com
+    description: Production HTTPS Endpoint
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+        minLength: 6
+      description: Prevents duplicate hold, booking, or cancellation execution across client retries.
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+            requestId: { type: string }
+paths:
+  /health/live:
+    get:
+      tags: [Health]
+      summary: Process liveness probe
+      responses:
+        "200": { description: API process is running }
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: Readiness probe verifying PostgreSQL, Redis, and FastAPI Pricing/Search engine
+      responses:
+        "200": { description: All critical dependencies ready }
+        "503": { description: Degraded dependency }
+  /metrics:
+    get:
+      tags: [Health]
+      summary: Prometheus text-format operational metrics
+      responses:
+        "200": { description: Prometheus counters }
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new Traveler or Property Manager account
+      responses:
+        "201": { description: Account created with JWT access + refresh tokens }
+        "409": { description: Email already registered }
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate with email and password
+      responses:
+        "200": { description: Access & refresh token pair issued }
+        "401": { description: Invalid credentials }
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate refresh token and issue fresh JWT access token
+      responses:
+        "200": { description: New token pair }
+        "401": { description: Invalid, expired, or revoked refresh token }
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      security: [{ bearerAuth: [] }]
+      summary: Revoke active refresh token(s)
+      responses:
+        "200": { description: Logged out }
+  /api/v1/search:
+    get:
+      tags: [Search]
+      summary: Search available properties with FastAPI Bayesian ranking & destination analytics
+      parameters:
+        - name: destination
+          in: query
+          schema: { type: string }
+        - name: checkIn
+          in: query
+          schema: { type: string, format: date }
+        - name: checkOut
+          in: query
+          schema: { type: string, format: date }
+        - name: rooms
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: maxPrice
+          in: query
+          schema: { type: number }
+        - name: propertyType
+          in: query
+          schema: { type: string }
+        - name: freeCancellation
+          in: query
+          schema: { type: boolean }
+        - name: sortBy
+          in: query
+          schema: { type: string, enum: [recommended, price_asc, price_desc, rating_desc] }
+      responses:
+        "200": { description: Ranked matching properties and destination stats }
+  /api/v1/properties:
+    get:
+      tags: [Properties]
+      summary: List published properties
+      responses:
+        "200": { description: Catalog list }
+    post:
+      tags: [Properties]
+      security: [{ bearerAuth: [] }]
+      summary: Create a new property with default room type and 90-day inventory (Manager/Admin)
+      responses:
+        "201": { description: Property created }
+        "403": { description: Insufficient role }
+  /api/v1/properties/{slugOrId}:
+    get:
+      tags: [Properties]
+      summary: Get property details, live room availability, and FastAPI Decimal pricing quotes
+      parameters:
+        - name: slugOrId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: checkIn
+          in: query
+          schema: { type: string, format: date }
+        - name: checkOut
+          in: query
+          schema: { type: string, format: date }
+        - name: promoCode
+          in: query
+          schema: { type: string }
+      responses:
+        "200": { description: Detailed stay options and pricing breakdowns }
+        "404": { description: Property not found }
+  /api/v1/properties/{propertyId}/inventory:
+    get:
+      tags: [Inventory]
+      security: [{ bearerAuth: [] }]
+      summary: Inspect date-by-date room inventory (Property Manager/Support/Admin)
+      parameters:
+        - name: propertyId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Date inventory grid }
+    patch:
+      tags: [Inventory]
+      security: [{ bearerAuth: [] }]
+      summary: Update room allotment, rate override, or date closures
+      parameters:
+        - name: propertyId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Inventory updated }
+        "409": { description: Allocation conflicts with existing holds/bookings }
+  /api/v1/properties/{propertyId}/channel-sync:
+    post:
+      tags: [Inventory]
+      security: [{ bearerAuth: [] }]
+      summary: Trigger external hotel channel manager inventory reconciliation (with circuit breaker)
+      parameters:
+        - name: propertyId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Sync status (SYNCED or DEGRADED_FALLBACK) }
+  /api/v1/holds:
+    post:
+      tags: [Holds]
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      summary: Lock date-based room inventory atomically for 15 minutes
+      responses:
+        "201": { description: Active expiring hold created }
+        "409": { description: Insufficient room availability for one or more nights }
+  /api/v1/holds/{id}:
+    get:
+      tags: [Holds]
+      security: [{ bearerAuth: [] }]
+      summary: Retrieve hold details and countdown expiry (owner or staff only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Hold record }
+    delete:
+      tags: [Holds]
+      security: [{ bearerAuth: [] }]
+      summary: Release an active hold early and return rooms to available inventory
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Hold released }
+  /api/v1/reservations:
+    get:
+      tags: [Reservations]
+      security: [{ bearerAuth: [] }]
+      summary: List reservations scoped by RBAC (mine, managed, or all)
+      responses:
+        "200": { description: Reservation list }
+    post:
+      tags: [Reservations]
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      summary: Confirm active hold with sandbox payment into a booking itinerary
+      responses:
+        "201": { description: Reservation confirmed (or pending webhook) }
+        "402": { description: Payment declined — hold released, no booking confirmed }
+        "409": { description: Hold expired or already converted }
+  /api/v1/reservations/lookup:
+    post:
+      tags: [Reservations]
+      summary: Rate-limited safe itinerary lookup requiring exact booking reference + primary guest email
+      responses:
+        "200": { description: Itinerary summary }
+        "404": { description: No matching booking }
+  /api/v1/reservations/{id}/cancellation-preview:
+    get:
+      tags: [Reservations]
+      security: [{ bearerAuth: [] }]
+      summary: Preview cancellation penalty & refund amount via FastAPI policy engine
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Fee & refund quote }
+  /api/v1/reservations/{id}/cancel:
+    post:
+      tags: [Reservations]
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      summary: Cancel reservation, release booked room nights, and trigger sandbox refund
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Cancelled/Refunded reservation }
+        "409": { description: Already cancelled }
+  /api/v1/payments/webhook:
+    post:
+      tags: [Payments]
+      summary: HMAC-SHA256 verified idempotent payment callback reconciliation endpoint
+      responses:
+        "200": { description: Event processed or duplicate safely ignored }
+        "401": { description: Invalid HMAC signature or stale replay timestamp }
+  /api/v1/admin/overview:
+    get:
+      tags: [Admin]
+      security: [{ bearerAuth: [] }]
+      summary: Platform health, metrics, destination revenue, webhooks, failed jobs & audit log
+      responses:
+        "200": { description: Operations snapshot }
+        "403": { description: Admin/Support role required }

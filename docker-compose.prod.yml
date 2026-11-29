@@ -1,0 +1,76 @@
+services:
+  postgres:
+    ports: []
+    networks:
+      - internal-data
+
+  redis:
+    ports: []
+    networks:
+      - internal-data
+
+  pricing-search:
+    ports: []
+    environment:
+      APP_ENV: production
+    networks:
+      - internal-app
+
+  api:
+    ports: []
+    environment:
+      NODE_ENV: production
+      APP_ENV: production
+    networks:
+      - internal-app
+      - internal-data
+      - edge
+
+  worker:
+    environment:
+      NODE_ENV: production
+      APP_ENV: production
+    networks:
+      - internal-app
+      - internal-data
+
+  web:
+    ports: []
+    networks:
+      - edge
+      - internal-app
+
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: tripsphere-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      TRIPSHERE_DOMAIN: ${TRIPSHERE_DOMAIN:-tripsphere.example.com}
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    networks:
+      - edge
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  edge:
+    driver: bridge
+  internal-app:
+    driver: bridge
+    internal: true
+  internal-data:
+    driver: bridge
+    internal: true

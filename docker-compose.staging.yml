@@ -1,0 +1,17 @@
+services:
+  postgres:
+    ports: []
+  redis:
+    ports: []
+  api:
+    environment:
+      NODE_ENV: production
+      APP_ENV: staging
+  worker:
+    environment:
+      NODE_ENV: production
+      APP_ENV: staging
+  pricing-search:
+    ports: []
+    environment:
+      APP_ENV: staging

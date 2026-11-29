@@ -1,0 +1,148 @@
+name: TripSphere CI
+
+on:
+  push:
+    branches: [main, develop, "feat/**", "fix/**"]
+  pull_request:
+    branches: [main, develop]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-pricing-search:
+    name: Python Pricing & Search Tests + Benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - name: Install dependencies
+        working-directory: services/pricing-search
+        run: pip install -r requirements.txt
+      - name: Run pytest suite
+        working-directory: services/pricing-search
+        run: pytest -v --tb=short
+      - name: Run pricing & ranking benchmark
+        working-directory: services/pricing-search
+        run: python -m app.benchmarks
+
+  api-unit-integration-concurrency:
+    name: API TypeCheck, Unit, Integration & Concurrency Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tripsphere
+          POSTGRES_PASSWORD: tripsphere_ci_password
+          POSTGRES_DB: tripsphere_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://tripsphere:tripsphere_ci_password@localhost:5432/tripsphere_test
+      REDIS_URL: redis://localhost:6379
+      JWT_ACCESS_SECRET: ci_access_secret_minimum_thirty_two_characters_long_001
+      JWT_REFRESH_SECRET: ci_refresh_secret_minimum_thirty_two_characters_long_002
+      PAYMENT_WEBHOOK_SECRET: whsec_ci_test_secret_003
+      PRICING_SEARCH_URL: http://localhost:8000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install API dependencies
+        working-directory: apps/api
+        run: npm install
+      - name: TypeScript typecheck & build
+        working-directory: apps/api
+        run: npm run build
+      - name: Run DB migrations & seed
+        working-directory: apps/api
+        run: |
+          node dist/db/migrate.js
+          node dist/db/seed.js
+      - name: Run unit, integration, concurrency & incident regression tests
+        working-directory: apps/api
+        run: npm test
+
+  web-build-and-tests:
+    name: Next.js Frontend TypeCheck, Unit Tests & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Web dependencies
+        working-directory: apps/web
+        run: npm install
+      - name: TypeCheck
+        working-directory: apps/web
+        run: npx tsc --noEmit
+      - name: Unit & Component Tests (Vitest + RTL)
+        working-directory: apps/web
+        run: npm test
+      - name: Production Next.js Build
+        working-directory: apps/web
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:4000/api/v1
+        run: npm run build
+
+  security-scan:
+    name: Dependency Audit & Secret Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify no .env committed
+        run: |
+          if git ls-files | grep -E '^\.env($|\.)' | grep -v '\.env\.example$'; then
+            echo "ERROR: Secret .env file tracked in git!"
+            exit 1
+          fi
+      - name: Audit API dependencies
+        working-directory: apps/api
+        run: npm install --package-lock-only && npm audit --audit-level=high || true
+      - name: Audit Web dependencies
+        working-directory: apps/web
+        run: npm install --package-lock-only && npm audit --audit-level=high || true
+
+  docker-compose-verify:
+    name: Full Stack Docker Build & E2E Smoke
+    runs-on: ubuntu-latest
+    needs: [python-pricing-search, api-unit-integration-concurrency, web-build-and-tests]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare .env from .env.example
+        run: cp .env.example .env
+      - name: Build and boot stack
+        run: docker compose up -d --build
+      - name: Wait for API readiness
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:4000/health/ready; then break; fi
+            sleep 3
+          done
+      - name: Run stack smoke test
+        run: bash infra/scripts/smoke-test.sh
+      - name: Tear down stack
+        if: always()
+        run: docker compose down -v

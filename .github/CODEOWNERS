@@ -1,0 +1,6 @@
+* @shivm02
+/apps/api/src/modules/holds/ @shivm02
+/apps/api/src/modules/reservations/ @shivm02
+/apps/api/src/modules/payments/ @shivm02
+/apps/api/src/db/migrations/ @shivm02
+/services/pricing-search/app/pricing_engine.py @shivm02

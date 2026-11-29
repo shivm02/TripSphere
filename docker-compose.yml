@@ -1,0 +1,182 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tripsphere-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tripsphere}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tripsphere_dev_password_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-tripsphere}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - tripsphere_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tripsphere} -d ${POSTGRES_DB:-tripsphere}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    networks:
+      - tripsphere-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: tripsphere-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - tripsphere_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    networks:
+      - tripsphere-net
+
+  mailpit:
+    image: axllent/mailpit:v1.21
+    container_name: tripsphere-mailpit
+    restart: unless-stopped
+    ports:
+      - "${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8025/api/v1/info"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - tripsphere-net
+
+  pricing-search:
+    build:
+      context: ./services/pricing-search
+      dockerfile: Dockerfile
+    container_name: tripsphere-pricing-search
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      LOG_LEVEL: INFO
+    ports:
+      - "${PYTHON_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - tripsphere-net
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: tripsphere-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      pricing-search:
+        condition: service_healthy
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      APP_ENV: ${APP_ENV:-local}
+      PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-tripsphere}:${POSTGRES_PASSWORD:-tripsphere_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-tripsphere}
+      REDIS_URL: redis://redis:6379
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-replace_with_64_char_random_hex_access_secret_tripsphere_local_dev}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-replace_with_64_char_random_hex_refresh_secret_tripsphere_local_dev}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
+      JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-7d}
+      BCRYPT_ROUNDS: ${BCRYPT_ROUNDS:-10}
+      PRICING_SEARCH_URL: http://pricing-search:8000
+      PRICING_SEARCH_TIMEOUT_MS: ${PRICING_SEARCH_TIMEOUT_MS:-4000}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_tripsphere_sandbox_signing_secret_change_me}
+      PAYMENT_SANDBOX_MODE: ${PAYMENT_SANDBOX_MODE:-sandbox}
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_FROM: ${SMTP_FROM:-concierge@tripsphere.local}
+      HOLD_TTL_MINUTES: ${HOLD_TTL_MINUTES:-15}
+      HOLD_SWEEP_INTERVAL_MS: ${HOLD_SWEEP_INTERVAL_MS:-30000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+    ports:
+      - "${API_PORT:-4000}:4000"
+    volumes:
+      - ./docs/API_SPEC.yaml:/app/docs/API_SPEC.yaml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:4000/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks:
+      - tripsphere-net
+
+  worker:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: tripsphere-worker
+    restart: unless-stopped
+    command: ["node", "dist/worker/index.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      APP_ENV: ${APP_ENV:-local}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-tripsphere}:${POSTGRES_PASSWORD:-tripsphere_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-tripsphere}
+      REDIS_URL: redis://redis:6379
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-replace_with_64_char_random_hex_access_secret_tripsphere_local_dev}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-replace_with_64_char_random_hex_refresh_secret_tripsphere_local_dev}
+      PRICING_SEARCH_URL: http://pricing-search:8000
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_tripsphere_sandbox_signing_secret_change_me}
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_FROM: ${SMTP_FROM:-concierge@tripsphere.local}
+      HOLD_TTL_MINUTES: ${HOLD_TTL_MINUTES:-15}
+      HOLD_SWEEP_INTERVAL_MS: ${HOLD_SWEEP_INTERVAL_MS:-30000}
+    networks:
+      - tripsphere-net
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000/api/v1}
+    container_name: tripsphere-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000/api/v1}
+      INTERNAL_API_URL: http://api:4000/api/v1
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:3000/"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - tripsphere-net
+
+volumes:
+  tripsphere_pgdata:
+  tripsphere_redisdata:
+
+networks:
+  tripsphere-net:
+    driver: bridge

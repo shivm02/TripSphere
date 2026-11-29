@@ -1,0 +1,76 @@
+name: TripSphere CD & Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: "Target deployment environment"
+        required: true
+        default: "staging"
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push-images:
+    name: Build & Publish Container Images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build API image
+        run: docker build -t ghcr.io/${{ github.repository }}/api:${{ github.ref_name }} ./apps/api
+      - name: Build Web image
+        run: docker build --build-arg NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL || 'https://api.tripsphere.example.com/api/v1' }} -t ghcr.io/${{ github.repository }}/web:${{ github.ref_name }} ./apps/web
+      - name: Build Pricing-Search image
+        run: docker build -t ghcr.io/${{ github.repository }}/pricing-search:${{ github.ref_name }} ./services/pricing-search
+      - name: Push images on release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          docker push ghcr.io/${{ github.repository }}/api:${{ github.ref_name }}
+          docker push ghcr.io/${{ github.repository }}/web:${{ github.ref_name }}
+          docker push ghcr.io/${{ github.repository }}/pricing-search:${{ github.ref_name }}
+
+  deploy-staging:
+    name: Deploy to Staging
+    needs: build-and-push-images
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: https://staging.tripsphere.example.com
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify staging compose config
+        run: |
+          cp .env.example .env
+          docker compose -f docker-compose.yml -f docker-compose.staging.yml config >/dev/null
+          echo "Staging validated for ${{ github.ref_name }}"
+
+  deploy-production:
+    name: Deploy to Production (Approval Gate)
+    needs: deploy-staging
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.target_env == 'production'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://tripsphere.example.com
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate production TLS & private DB topology
+        run: |
+          cp .env.example .env
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config >/dev/null
+          echo "Production validated for ${{ github.ref_name }}"

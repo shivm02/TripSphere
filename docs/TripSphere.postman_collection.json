@@ -1,0 +1,107 @@
+{
+  "info": {
+    "name": "TripSphere API v1 Collection",
+    "_postman_id": "tripsphere-v1-collection-2026",
+    "description": "End-to-end Postman collection covering Auth, Search, Property Detail, Inventory Holds, Checkout, Cancellation, Webhooks, Manager Inventory & Admin Ops.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:4000"
+    },
+    {
+      "key": "accessToken",
+      "value": ""
+    },
+    {
+      "key": "holdId",
+      "value": ""
+    },
+    {
+      "key": "reservationId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Health Readiness",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/health/ready"
+      }
+    },
+    {
+      "name": "2. Login (Traveler)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const json = pm.response.json();",
+              "if (json.accessToken) pm.collectionVariables.set('accessToken', json.accessToken);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/auth/login",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"traveler@tripsphere.io\",\n  \"password\": \"TripSphere2026!\"\n}"
+        }
+      }
+    },
+    {
+      "name": "3. Search Destination (Kyoto)",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/search?destination=Kyoto&rooms=1&sortBy=recommended"
+      }
+    },
+    {
+      "name": "4. Property Detail & Live Quote",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/properties/kamo-cedar-ryokan-kyoto?promoCode=WELCOME10"
+      }
+    },
+    {
+      "name": "5. Safe Booking Lookup",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/reservations/lookup",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"bookingReference\": \"TRP-2026-KYOTO1\",\n  \"guestEmail\": \"traveler@tripsphere.io\"\n}"
+        }
+      }
+    },
+    {
+      "name": "6. List My Reservations",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/reservations?scope=mine"
+      }
+    }
+  ]
+}
