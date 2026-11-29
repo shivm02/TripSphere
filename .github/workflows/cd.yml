@@ -21,32 +21,43 @@ permissions:
 
 jobs:
   build-and-push-images:
-    name: Build & Publish Container Images
+    name: Build & Publish (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            context: ./apps/api
+          - name: web
+            context: ./apps/web
+          - name: pricing-search
+            context: ./services/pricing-search
     steps:
       - uses: actions/checkout@v4
       - name: Normalize lowercase image repository
         run: |
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           echo "REPO_LOWER=$REPO_LOWER" >> "$GITHUB_ENV"
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build API image
-        run: docker build --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" -t ghcr.io/${{ env.REPO_LOWER }}-api:${{ github.ref_name }} ./apps/api
-      - name: Build Web image
-        run: docker build --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" --build-arg NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL || 'https://api.tripsphere.example.com/api/v1' }} -t ghcr.io/${{ env.REPO_LOWER }}-web:${{ github.ref_name }} ./apps/web
-      - name: Build Pricing-Search image
-        run: docker build --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" -t ghcr.io/${{ env.REPO_LOWER }}-pricing-search:${{ github.ref_name }} ./services/pricing-search
-      - name: Push images on release tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          docker push ghcr.io/${{ env.REPO_LOWER }}-api:${{ github.ref_name }}
-          docker push ghcr.io/${{ env.REPO_LOWER }}-web:${{ github.ref_name }}
-          docker push ghcr.io/${{ env.REPO_LOWER }}-pricing-search:${{ github.ref_name }}
+      - name: Build and push ${{ matrix.name }} image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          provenance: false
+          sbom: false
+          tags: ghcr.io/${{ env.REPO_LOWER }}-${{ matrix.name }}:${{ github.ref_name }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          build-args: |
+            NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL || 'https://api.tripsphere.example.com/api/v1' }}
 
   deploy-staging:
     name: Deploy to Staging
